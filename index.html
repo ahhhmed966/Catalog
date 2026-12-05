@@ -134,81 +134,32 @@ import {getAuth,signInAnonymously,signInWithEmailAndPassword,createUserWithEmail
 import {getFirestore,collection,doc,setDoc,getDoc,getDocs,updateDoc,deleteDoc,onSnapshot,query,where} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const firebaseConfig={apiKey:"AIzaSyBVijJG-pmkBUGBoSzwEl7rzws9cT4nub0",authDomain:"attendance-c70e9.firebaseapp.com",projectId:"attendance-c70e9",appId:"1:898845435463:web:abbf78368f2658462bf362"};
-const VER='7';
+const VER='8';
 const RULES=`rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function hasEmail() {
-      return request.auth != null && ('email' in request.auth.token);
-    }
-
-    // صاحب الحساب الأساسي
-    function isOwner() {
-      return hasEmail() && request.auth.token.email == 'ahhmed.elsayed.1995@gmail.com';
-    }
-
-    // أدمن = الأساسي أو أي إيميل مضاف في قايمة المشرفين
     function isAdmin() {
-      return isOwner()
-        || (hasEmail() && exists(/databases/$(database)/documents/admins/$(request.auth.token.email)));
+      return request.auth != null && ('email' in request.auth.token)
+        && (request.auth.token.email == 'ahhmed.elsayed.1995@gmail.com'
+            || exists(/databases/$(database)/documents/admins/$(request.auth.token.email)));
     }
 
-    // عميل مسجل (اسم وتليفون) وما اتوقفش من الأدمن
-    function isClient() {
-      return request.auth != null
-        && exists(/databases/$(database)/documents/clients/$(request.auth.uid))
-        && (!('status' in get(/databases/$(database)/documents/clients/$(request.auth.uid)).data)
-            || get(/databases/$(database)/documents/clients/$(request.auth.uid)).data.status != 'blocked');
-    }
-
-    match /products/{id} {
-      allow read: if isAdmin() || isClient();
-      allow write: if isAdmin();
-    }
-
-    // جهاز العميل: بيسجل اسمه وتليفونه وعنوانه، والأدمن بس يوقفه
-    match /clients/{uid} {
-      allow get: if request.auth != null && (request.auth.uid == uid || isAdmin());
-      allow list: if isAdmin();
-      allow create: if request.auth != null
-        && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['name', 'phone', 'address', 'at'])
-        && request.resource.data.name is string && request.resource.data.name.size() < 60
-        && request.resource.data.phone is string && request.resource.data.phone.size() < 20
-        && request.resource.data.address is string && request.resource.data.address.size() < 200;
-      allow update: if isAdmin()
-        || (request.auth != null && request.auth.uid == uid
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'phone', 'address']));
-      allow delete: if isAdmin();
-    }
-
-    // سجل العملاء برقم التليفون: عشان يدخل تاني برقمه بس من أي جهاز
-    match /customers/{phone} {
-      allow get: if request.auth != null;
-      allow list: if isAdmin();
-      allow create: if request.auth != null
-        && request.resource.data.keys().hasOnly(['name', 'address', 'at'])
-        && request.resource.data.name is string && request.resource.data.name.size() < 60
-        && request.resource.data.address is string && request.resource.data.address.size() < 200;
-      allow update, delete: if isAdmin();
-    }
-
-    match /orders/{id} {
-      allow read: if isAdmin() || (isClient() && resource.data.uid == request.auth.uid);
-      allow create: if isClient()
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.status == 'new';
-      allow update, delete: if isAdmin();
-    }
-
-    match /settings/{id} {
+    // أي حد مسجل دخول (العميل كمان) يقرا الكتالوج، والأدمن بس يعدّل
+    match /{document=**} {
       allow read: if request.auth != null;
       allow write: if isAdmin();
     }
 
-    match /admins/{email} {
-      allow read, write: if isAdmin();
+    // العميل يسجل نفسه ويبعت طلباته
+    match /clients/{id} {
+      allow create, update: if request.auth != null && request.auth.uid == id;
+    }
+    match /customers/{id} {
+      allow create: if request.auth != null;
+    }
+    match /orders/{id} {
+      allow create: if request.auth != null && request.resource.data.uid == request.auth.uid;
     }
   }
 }
