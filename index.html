@@ -134,7 +134,7 @@ import {getAuth,signInAnonymously,signInWithEmailAndPassword,createUserWithEmail
 import {getFirestore,collection,doc,setDoc,getDoc,getDocs,updateDoc,deleteDoc,onSnapshot,query,where} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const firebaseConfig={apiKey:"AIzaSyBVijJG-pmkBUGBoSzwEl7rzws9cT4nub0",authDomain:"attendance-c70e9.firebaseapp.com",projectId:"attendance-c70e9",appId:"1:898845435463:web:abbf78368f2658462bf362"};
-const VER='6';
+const VER='7';
 const RULES=`rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -154,11 +154,12 @@ service cloud.firestore {
         || (hasEmail() && exists(/databases/$(database)/documents/admins/$(request.auth.token.email)));
     }
 
-    // عميل مقبول من الأدمن
+    // عميل مسجل (اسم وتليفون) وما اتوقفش من الأدمن
     function isClient() {
       return request.auth != null
         && exists(/databases/$(database)/documents/clients/$(request.auth.uid))
-        && get(/databases/$(database)/documents/clients/$(request.auth.uid)).data.status == 'approved';
+        && (!('status' in get(/databases/$(database)/documents/clients/$(request.auth.uid)).data)
+            || get(/databases/$(database)/documents/clients/$(request.auth.uid)).data.status != 'blocked');
     }
 
     match /products/{id} {
@@ -166,18 +167,31 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // جهاز العميل: بيسجل اسمه وتليفونه وعنوانه، والأدمن بس يوقفه
     match /clients/{uid} {
       allow get: if request.auth != null && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
       allow create: if request.auth != null
         && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['name', 'phone', 'at'])
+        && request.resource.data.keys().hasOnly(['name', 'phone', 'address', 'at'])
         && request.resource.data.name is string && request.resource.data.name.size() < 60
-        && request.resource.data.phone is string && request.resource.data.phone.size() < 20;
+        && request.resource.data.phone is string && request.resource.data.phone.size() < 20
+        && request.resource.data.address is string && request.resource.data.address.size() < 200;
       allow update: if isAdmin()
         || (request.auth != null && request.auth.uid == uid
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'phone']));
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'phone', 'address']));
       allow delete: if isAdmin();
+    }
+
+    // سجل العملاء برقم التليفون: عشان يدخل تاني برقمه بس من أي جهاز
+    match /customers/{phone} {
+      allow get: if request.auth != null;
+      allow list: if isAdmin();
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['name', 'address', 'at'])
+        && request.resource.data.name is string && request.resource.data.name.size() < 60
+        && request.resource.data.address is string && request.resource.data.address.size() < 200;
+      allow update, delete: if isAdmin();
     }
 
     match /orders/{id} {
@@ -234,6 +248,7 @@ const when=t=>new Date(t).toLocaleString('ar-EG',{dateStyle:'short',timeStyle:'s
 const disc=p=>p.before>0&&p.after<p.before?Math.round((p.before-p.after)/p.before*100):0;
 const imgsOf=p=>p.imgs&&p.imgs.length?p.imgs:(p.img?[p.img]:[]);
 const num=v=>{const s=String(v??'').replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[,٬\s]/g,'').replace('٫','.');const n=parseFloat(s);return isNaN(n)?0:n};
+const normPhone=v=>String(v).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/\D/g,'');
 const normWA=v=>{let d=String(v).replace(/\D/g,'');if(d.startsWith('00'))d=d.slice(2);if(d.startsWith('0'))d='2'+d;return d};
 const app=initializeApp(firebaseConfig),auth=getAuth(app),db=getFirestore(app);
 let isAdmin=false,items=[],orders=[],clients=[],admins=[],myOrders=[],unsubs=[],started=false,joining=false;
@@ -262,17 +277,24 @@ function hideAll(){$('main').hidden=true;$('tb').hidden=true;$('pdf').hidden=tru
 function gateBox(){hideAll();const g=$('gate');g.hidden=false;g.textContent='';return g}
 function showReg(pre,err){
   const g=gateBox();
-  g.append(mk('h2','','أهلًا بيك'),mk('div','m','سجّل اسمك ورقم تليفونك، وهتقدر تشوف الكتالوج بعد ما الشركة تقبل طلبك.'),
-    field('الاسم','r_name','text',pre?.name),field('رقم التليفون','r_phone','tel',pre?.phone));
-  const go=btn('big','check','إرسال طلب الدخول');go.style.marginTop='16px';g.append(go);
-  const ad=btn('lk','shield','دخول الأدمن',()=>showAdminLogin(pre));g.append(ad);g.append(mk('div','m','إصدار '+VER));if(err)msg(g,err);
-  go.onclick=async()=>{const name=$('r_name').value.trim(),phone=$('r_phone').value.trim();
-    if(name.length<2||num(phone)<1e7){msg(g,'اكتب الاسم ورقم التليفون صح');return}
+  g.append(mk('h2','','أهلًا بيك'),mk('div','m','سجّل مرة واحدة برقم تليفونك. لو سجلت قبل كده اكتب رقمك بس وهندخلك.'),
+    field('رقم التليفون','r_phone','tel',pre?.phone),field('الاسم (لو أول مرة)','r_name','text',pre?.name),field('العنوان (اختياري)','r_addr','text',pre?.address));
+  const go=btn('big','check','دخول');go.style.marginTop='16px';g.append(go);
+  g.append(btn('lk','shield','دخول الأدمن',()=>showAdminLogin(pre)),mk('div','m','إصدار '+VER));if(err)msg(g,err);
+  go.onclick=async()=>{
+    const phone=normPhone($('r_phone').value),name=$('r_name').value.trim(),address=$('r_addr').value.trim();
+    if(phone.length<10){msg(g,'اكتب رقم التليفون صح');return}
     joining=true;go.disabled=true;
-    try{if(!auth.currentUser)await signInAnonymously(auth);const ref=doc(db,'clients',auth.currentUser.uid);
-      if(pre)await updateDoc(ref,{name,phone});else await setDoc(ref,{name,phone,at:Date.now()});
+    try{
+      if(!auth.currentUser)await signInAnonymously(auth);
+      const c=await getDoc(doc(db,'customers',phone));let d;
+      if(c.exists())d={name:c.data().name,phone,address:c.data().address||address,at:Date.now()};
+      else{if(name.length<2){joining=false;go.disabled=false;msg(g,'الرقم ده أول مرة، اكتب اسمك كمان');return}
+        await setDoc(doc(db,'customers',phone),{name,address,at:Date.now()});d={name,phone,address,at:Date.now()}}
+      const ref=doc(db,'clients',auth.currentUser.uid);
+      if(pre)await updateDoc(ref,{name:d.name,phone,address:d.address});else await setDoc(ref,d);
       joining=false;watchMe()}
-    catch(e){joining=false;go.disabled=false;msg(g,(e.code==='permission-denied'?'الإعدادات في Firebase لسه ما اتحدثتش، كلّم الشركة. ':'')+'تعذر الإرسال: '+(e.code||e.message))}};
+    catch(e){joining=false;go.disabled=false;msg(g,(e.code==='permission-denied'?'الإعدادات في Firebase لسه ما اتحدثتش، كلّم الشركة. ':'')+'تعذر الدخول: '+(e.code||e.message))}};
 }
 function showAdminLogin(pre){
   const g=gateBox();const h=mk('div','phd');h.append(btn('back','arrow','رجوع',()=>showReg(pre)),mk('h2','','دخول الأدمن'));
@@ -280,10 +302,8 @@ function showAdminLogin(pre){
   const b=btn('big','shield','دخول');b.style.marginTop='16px';g.append(b);
   b.onclick=async()=>{try{await signInWithEmailAndPassword(auth,$('a_mail').value.trim(),$('a_pass').value)}catch(e){msg(g,'بيانات الدخول غلط')}};
 }
-function showWait(st){
-  const g=gateBox();
-  g.append(mk('h2','',st==='blocked'?'الحساب متوقف':'طلبك وصل للشركة'),
-    mk('div','m',st==='blocked'?'كلّم الشركة لو عايز تدخل.':'أهلًا '+(me.name||'')+'، هتقدر تدخل أول ما الشركة تقبل طلبك. الصفحة بتتحدث لوحدها.'));
+function showBlocked(){
+  const g=gateBox();g.append(mk('h2','','الحساب متوقف'),mk('div','m','كلّم الشركة لو عايز تدخل.'));
   const a=btn('big wa','chat','كلّم الشركة على واتساب',()=>{location.href=waUrl()});a.style.marginTop='16px';g.append(a);
 }
 function watchMe(){
@@ -292,7 +312,7 @@ function watchMe(){
     if(d.metadata.hasPendingWrites)return;
     if(!d.exists()||!d.data().phone){if(!joining)showReg(d.exists()?d.data():null);return}
     me={...d.data()};$('hello').textContent='أهلًا '+me.name;
-    if(me.status==='approved')startClient();else showWait(me.status)},
+    if(me.status==='blocked')showBlocked();else startClient()},
     e=>{if(!joining)showReg(null)}));
 }
 
@@ -315,13 +335,13 @@ function refreshPanel(){if(panel==='clients')openClients(true);else if(panel==='
 
 function renderTb(){
   const b=$('tb');if(!isAdmin){b.hidden=true;return}b.hidden=false;b.textContent='';
-  const np=clients.filter(c=>c.phone&&!c.status).length,no=orders.filter(o=>o.status==='new').length;
+  const no=orders.filter(o=>o.status==='new').length;
   const add=(icon,t,fn,n)=>{const x=btn(n?'hot':'',icon,t,fn);if(n){const q=mk('span','bd',fmt(n));x.append(q)}b.append(x)};
-  add('plus','منتج',()=>openForm());add('orders','الطلبات',()=>openOrders(),no);add('users','العملاء',()=>openClients(),np);
+  add('plus','منتج',()=>openForm());add('orders','الطلبات',()=>openOrders(),no);add('users','العملاء',()=>openClients());
   add('sheet','إدخال إكسل',openImport);add('cog','الإعدادات',()=>openSettings());add('logout','خروج',logout);
 }
 function updateNav(){
-  const nav=$('nav'),show=!isAdmin&&started&&me.status==='approved'&&$('gate').hidden;
+  const nav=$('nav'),show=!isAdmin&&started&&$('gate').hidden;
   nav.classList.toggle('on',show);if(!show)return;nav.textContent='';
   const n=cartLines().reduce((s,l)=>s+l.q,0);
   [['home','الرئيسية',goHome],['search','بحث',goSearch],['cart','السلة',()=>openCart(),n],['orders','طلباتي',openMyOrders]].forEach(([i,t,f,c])=>{
@@ -365,13 +385,13 @@ const cartLines=()=>vis().filter(p=>cart[p.id]>0).map(p=>({p,q:Math.min(cart[p.i
 const lineTotal=l=>l.q*(l.p.pack||1)*l.p.after;
 const unitTxt=l=>l.p.pack>0?fmt(l.q)+' كرتونة × '+fmt(l.p.pack)+' قطعة':fmt(l.q)+' وحدة';
 function orderText(L,note){
-  let t='طلب جديد من كتالوج شركة الفجر\nالعميل: '+me.name+' — '+me.phone+'\n\n';
+  let t='طلب جديد من كتالوج شركة الفجر\nالعميل: '+me.name+' — '+me.phone+(me.address?'\nالعنوان: '+me.address:'')+'\n\n';
   L.forEach((l,i)=>{t+=(i+1)+') '+l.p.name+' — كود '+l.p.code+'\n   '+unitTxt(l)+' × '+fmt(l.p.after)+' ج = '+fmt(lineTotal(l))+' ج\n'});
   return t+'\nالإجمالي: '+fmt(L.reduce((s,l)=>s+lineTotal(l),0))+' ج'+(note?'\nملاحظات: '+note:'');
 }
 async function sendOrder(L,box){
   const note=cartNote.trim(),at=Date.now();
-  const o={uid:auth.currentUser.uid,name:me.name,phone:me.phone,note,status:'new',at,
+  const o={uid:auth.currentUser.uid,name:me.name,phone:me.phone,address:me.address||'',note,status:'new',at,
     total:L.reduce((s,l)=>s+lineTotal(l),0),items:L.map(l=>({id:l.p.id,name:l.p.name,code:l.p.code||'',q:l.q,pack:l.p.pack||0,price:l.p.after}))};
   try{await setDoc(doc(db,'orders','o'+at),o)}catch(e){msg(box,'تعذر تسجيل الطلب: '+(e.code||e.message));return}
   const txt=orderText(L,note);cart={};cartNote='';saveCart();render();updateNav();location.href=waUrl(txt);
@@ -439,15 +459,15 @@ function panelOpen(name,title,keep){
 }
 function openClients(keep){
   const f=panelOpen('clients','العملاء',keep);
-  const sec=(t,a,btns)=>{if(!a.length)return;f.append(mk('h3','',t+' ('+fmt(a.length)+')'));
-    a.sort((x,y)=>(y.at||0)-(x.at||0)).forEach(u=>{const r=mk('div','cl'),i=mk('div','i'),ph=mk('a','lnk2',u.phone);ph.href='tel:'+u.phone;
-      i.append(mk('div','n',u.name),ph,mk('div','m',when(u.at)));r.append(i);
-      btns(u).forEach(([ico,t,fn,cls])=>{const b=btn(cls,ico,t,()=>{if(cls==='r'&&b.dataset.c!=='1'){b.dataset.c='1';b.lastChild.textContent='تأكيد';return}fn()});r.append(b)});f.append(r)})};
-  const set=(u,s)=>updateDoc(doc(db,'clients',u.id),{status:s}),del=u=>deleteDoc(doc(db,'clients',u.id)),real=clients.filter(u=>u.phone);
-  sec('طلبات دخول جديدة',real.filter(u=>!u.status),u=>[['check','قبول',()=>set(u,'approved'),''],['x','رفض',()=>set(u,'blocked'),'r']]);
-  sec('العملاء المقبولين',real.filter(u=>u.status==='approved'),u=>[['x','إيقاف',()=>set(u,'blocked'),'g'],['trash','حذف',()=>del(u),'r']]);
-  sec('المتوقفين',real.filter(u=>u.status==='blocked'),u=>[['check','قبول',()=>set(u,'approved'),''],['trash','حذف',()=>del(u),'r']]);
-  if(!real.length)f.append(mk('div','empty','لسه ما حدش سجّل.'));
+  const L=clients.filter(u=>u.phone).sort((a,b)=>(b.at||0)-(a.at||0));
+  f.append(mk('div','m','العملاء المسجلين: '+fmt(L.length)));
+  if(!L.length)f.append(mk('div','empty','لسه ما حدش سجّل.'));
+  L.forEach(u=>{const r=mk('div','cl'),i=mk('div','i'),ph=mk('a','lnk2',u.phone);ph.href='tel:'+u.phone;
+    i.append(mk('div','n',u.name+(Date.now()-(u.at||0)<864e5?' · جديد':'')),ph);if(u.address)i.append(mk('div','m',u.address));
+    i.append(mk('div','m',when(u.at)+(u.status==='blocked'?' · متوقف':'')));r.append(i);
+    const bl=u.status==='blocked',set=btn('g',bl?'check':'x',bl?'تفعيل':'إيقاف',()=>updateDoc(doc(db,'clients',u.id),{status:bl?'ok':'blocked'}));
+    const x=btn('r','trash','حذف',()=>{if(x.dataset.c!=='1'){x.dataset.c='1';x.lastChild.textContent='تأكيد';return}deleteDoc(doc(db,'clients',u.id))});
+    r.append(set,x);f.append(r)});
 }
 function openOrders(keep){
   const f=panelOpen('orders','الطلبات',keep);
@@ -479,17 +499,17 @@ async function addAdmin(f){
 async function runTest(box){
   box.textContent='';
   const log=(t,ok)=>{const d=mk('div',ok?'ok':'err',t);d.style.margin='6px 0';box.append(d)};
-  let a2,d2,uid;
+  let a2,d2,uid;const ph='09999999999';
   try{const sec=getApps().find(a=>a.name==='sec')||initializeApp(firebaseConfig,'sec');a2=getAuth(sec);d2=getFirestore(sec);
     if(a2.currentUser)await signOut(a2);await signInAnonymously(a2);uid=a2.currentUser.uid;log('١) الدخول المجهول شغال ✔',1)}
   catch(e){log('١) الدخول المجهول فشل ('+(e.code||e.message)+'). فعّل Anonymous من Firebase ثم Authentication ثم Sign-in method.',0);return}
-  const done=async()=>{try{await deleteDoc(doc(db,'clients',uid))}catch(e){}try{await signOut(a2)}catch(e){}};
-  try{await setDoc(doc(d2,'clients',uid),{name:'اختبار',phone:'01000000000',at:Date.now()});log('٢) تسجيل بيانات العميل شغال ✔',1)}
-  catch(e){log('٢) تسجيل العميل مرفوض ('+(e.code||e.message)+'). يعني قواعد Firebase الجديدة لسه ما اتنشرتش. انسخها من تحت وانشرها.',0);await done();return}
-  try{await updateDoc(doc(db,'clients',uid),{status:'approved'});log('٣) قبول العميل من الأدمن شغال ✔',1)}
-  catch(e){log('٣) قبول العميل فشل ('+(e.code||e.message)+')',0);await done();return}
-  try{await getDocs(collection(d2,'products'));log('٤) العميل المقبول يقدر يشوف المنتجات ✔ — كل حاجة تمام',1)}
-  catch(e){log('٤) العميل المقبول مش قادر يشوف المنتجات ('+(e.code||e.message)+'). القواعد ناقصة، انشرها تاني.',0)}
+  const done=async()=>{try{await deleteDoc(doc(db,'clients',uid))}catch(e){}try{await deleteDoc(doc(db,'customers',ph))}catch(e){}try{await signOut(a2)}catch(e){}};
+  try{await setDoc(doc(d2,'customers',ph),{name:'اختبار',address:'',at:Date.now()});await setDoc(doc(d2,'clients',uid),{name:'اختبار',phone:ph,address:'',at:Date.now()});log('٢) تسجيل العميل شغال ✔',1)}
+  catch(e){log('٢) التسجيل مرفوض ('+(e.code||e.message)+'). يعني قواعد Firebase الجديدة لسه ما اتنشرتش. انسخها من تحت وانشرها.',0);await done();return}
+  try{await getDocs(collection(d2,'products'));log('٣) العميل المسجل يقدر يشوف المنتجات ✔',1)}
+  catch(e){log('٣) العميل مش قادر يشوف المنتجات ('+(e.code||e.message)+'). القواعد ناقصة، انشرها تاني.',0);await done();return}
+  try{const c=await getDoc(doc(d2,'customers',ph));log(c.exists()?'٤) الدخول برقم التليفون شغال ✔ — كل حاجة تمام':'٤) الدخول برقم التليفون مش لاقي الرقم',c.exists())}
+  catch(e){log('٤) الدخول برقم التليفون فشل ('+(e.code||e.message)+')',0)}
   await done();
 }
 function openSettings(){
