@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>الكتالوج</title>
+<style>
+:root{--bg:#f6f5f1;--card:#fff;--tx:#1d1d1b;--mut:#76736b;--pri:#0f6e56;--red:#c0392b;--bd:#e4e1d8}
+@media(prefers-color-scheme:dark){:root{--bg:#171716;--card:#232321;--tx:#f0eee8;--mut:#a09d94;--pri:#3ecf9e;--red:#ff7b6b;--bd:#37352f}}
+*{box-sizing:border-box}html,body{margin:0}
+body{background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;padding:12px;max-width:720px;margin:auto}
+h1{font-size:20px;margin:4px 0 10px;display:flex;justify-content:space-between;align-items:center;gap:6px}
+input,select,button{font:inherit;color:var(--tx)}
+input,select{width:100%;padding:10px;border:1px solid var(--bd);border-radius:10px;background:var(--card)}
+button{border:0;border-radius:10px;padding:10px 14px;background:var(--pri);color:#fff;cursor:pointer}
+button.g{background:var(--card);color:var(--tx);border:1px solid var(--bd)}button.r{background:var(--red)}
+.row{display:flex;gap:8px;margin-bottom:8px}.row>*{flex:1}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;overflow:hidden;position:relative}
+.card img{width:100%;aspect-ratio:1;object-fit:cover;background:var(--bd);display:block}
+.b{padding:8px}.n{font-weight:600;font-size:14px}.m{color:var(--mut);font-size:12px;margin-top:2px}
+.old{text-decoration:line-through;color:var(--mut);font-size:13px}.new{color:var(--pri);font-weight:700;font-size:16px}
+.tag{position:absolute;top:6px;padding:2px 8px;border-radius:8px;font-size:12px;color:#fff}
+.disc{background:var(--red);right:6px}.nw{background:var(--pri);left:6px}.out{color:var(--red)}
+.form{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px;margin-bottom:12px}
+.form label{display:block;font-size:12px;color:var(--mut);margin:8px 0 3px}
+.pv{max-width:100px;border-radius:8px;margin-top:6px}.empty{text-align:center;color:var(--mut);padding:40px 0}
+.err{color:var(--red);font-weight:600;margin-top:8px;font-size:14px}
+</style>
+</head>
+<body>
+<h1><span>📦 الكتالوج</span><span id="bar" class="row" style="flex:0 0 auto" hidden></span></h1>
+<div id="form" class="form" hidden></div>
+<div id="gate" class="form" hidden></div>
+<div id="main" hidden>
+  <div class="row"><input id="q" placeholder="بحث بالاسم أو الكود"><select id="cat"><option value="">كل الأصناف</option></select></div>
+  <div id="list" class="grid"></div><div id="msg" class="empty"></div>
+</div>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,signInAnonymously,signInWithEmailAndPassword,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getFirestore,collection,doc,setDoc,updateDoc,deleteDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+// ===== الصق إعدادات Firebase هنا =====
+const firebaseConfig={apiKey:"AIzaSyBVijJG-pmkBUGBoSzwEl7rzws9cT4nub0",authDomain:"attendance-c70e9.firebaseapp.com",projectId:"attendance-c70e9",appId:"1:898845435463:web:abbf78368f2658462bf362"};
+// =====================================
+
+const $=id=>document.getElementById(id);
+const mk=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const fmt=n=>Number(n).toLocaleString('ar-EG');
+const disc=p=>p.before>0&&p.after<p.before?Math.round((p.before-p.after)/p.before*100):0;
+if(!firebaseConfig.apiKey){document.body.textContent='لازم تلصق إعدادات Firebase في أول الملف.';throw 0}
+const app=initializeApp(firebaseConfig),auth=getAuth(app),db=getFirestore(app);
+let isAdmin=false,items=[],unsub=null,editing=null,img=null,joining=false;
+
+function field(l,id,type,val){const w=mk('div');w.append(mk('label','',l));const i=mk('input');i.id=id;i.type=type||'text';if(type==='number')i.inputMode='decimal';i.value=val??'';w.append(i);return w}
+function msg(box,t){let s=box.querySelector('.err');if(!s){s=mk('div','err');box.append(s)}s.textContent=t}
+
+function showGate(err){
+  $('main').hidden=true;$('bar').hidden=true;const g=$('gate');g.hidden=false;g.textContent='';
+  g.append(mk('b','','ادخل كود الدخول'),field('الكود','g_code'));
+  const row=mk('div','row');row.style.marginTop='10px';
+  const go=mk('button','','دخول'),ad=mk('button','g','دخول الأدمن');row.append(go,ad);g.append(row);
+  if(err)msg(g,err);
+  go.onclick=async()=>{
+    const code=$('g_code').value.trim();if(!code)return;joining=true;
+    try{if(!auth.currentUser)await signInAnonymously(auth);
+      await setDoc(doc(db,'clients',auth.currentUser.uid),{code});start()}
+    catch(e){msg(g,'الكود غلط')}joining=false};
+  ad.onclick=()=>{g.textContent='';g.append(mk('b','','دخول الأدمن'),field('الإيميل','a_mail','email'),field('الباسورد','a_pass','password'));
+    const b=mk('button','','دخول');b.style.marginTop='10px';g.append(b);
+    b.onclick=async()=>{try{await signInWithEmailAndPassword(auth,$('a_mail').value.trim(),$('a_pass').value)}catch(e){msg(g,'بيانات الدخول غلط')}}};
+}
+
+function start(){
+  if(unsub)unsub();
+  unsub=onSnapshot(collection(db,'products'),s=>{
+    items=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(b.at||0)-(a.at||0));
+    $('gate').hidden=true;$('main').hidden=false;renderBar();render()},
+    e=>{if(!isAdmin&&!joining)showGate('أدخل كود الدخول')});
+}
+
+function renderBar(){
+  const b=$('bar');b.hidden=false;b.textContent='';
+  if(isAdmin){const a=mk('button','g','+ منتج'),c=mk('button','g','كود الدخول'),o=mk('button','g','خروج');
+    a.onclick=()=>openForm();c.onclick=openCode;o.onclick=()=>signOut(auth).then(()=>location.reload());b.append(a,c,o)}
+  else{const o=mk('button','g','خروج');o.onclick=()=>signOut(auth).then(()=>location.reload());b.append(o)}
+}
+
+function openCode(){
+  const f=$('form');f.hidden=false;f.textContent='';
+  f.append(mk('b','','كود دخول العملاء'),field('الكود الجديد (تغييره بيقفل على القدامى)','c_code'));
+  const r=mk('div','row');r.style.marginTop='10px';const s=mk('button','','حفظ'),c=mk('button','g','إلغاء');c.onclick=()=>f.hidden=true;
+  s.onclick=async()=>{const v=$('c_code').value.trim();if(!v){msg(f,'اكتب كود');return}
+    try{await setDoc(doc(db,'settings','access'),{code:v});f.hidden=true}catch(e){msg(f,'تعذر الحفظ: '+(e.code||e.message))}};
+  r.append(s,c);f.append(r);
+}
+
+function render(){
+  const q=$('q').value.trim().toLowerCase(),c=$('cat').value,L=$('list');L.textContent='';
+  const cats=[...new Set(items.map(p=>p.cat).filter(Boolean))];
+  if($('cat').options.length!==cats.length+1){const cur=$('cat').value;$('cat').length=1;cats.forEach(x=>$('cat').add(new Option(x,x)));$('cat').value=cur}
+  const v=items.filter(p=>(!c||p.cat===c)&&(!q||(p.name+' '+p.code).toLowerCase().includes(q)));
+  $('msg').textContent=v.length?'':(items.length?'مفيش نتايج':'مفيش منتجات لسه');
+  v.forEach(p=>{
+    const k=mk('div','card'),i=mk('img');if(p.img)i.src=p.img;k.append(i);
+    const d=disc(p);if(d)k.append(mk('span','tag disc','خصم '+fmt(d)+'%'));
+    if(Date.now()-(p.at||0)<7*864e5)k.append(mk('span','tag nw','جديد'));
+    const b=mk('div','b');b.append(mk('div','n',p.name),mk('div','m','كود: '+p.code+' · '+p.cat));
+    if(d)b.append(mk('div','old',fmt(p.before)+' ج'));
+    b.append(mk('div','new',fmt(p.after)+' ج'),mk('div','m','الكرتونة: '+fmt(p.pack)+' قطعة'),
+      mk('div','m'+(p.stock>0?'':' out'),p.stock>0?'المتاح: '+fmt(p.stock)+' كرتونة':'نفد'));
+    if(isAdmin){const r=mk('div','row');r.style.marginTop='6px';
+      const e=mk('button','g','تعديل'),x=mk('button','r','حذف');e.onclick=()=>openForm(p);
+      x.onclick=async()=>{if(x.dataset.c!=='1'){x.dataset.c='1';x.textContent='تأكيد الحذف';return}await deleteDoc(doc(db,'products',p.id))};
+      r.append(e,x);b.append(r)}
+    k.append(b);L.append(k)});
+}
+
+function openForm(p){
+  editing=p||null;img=p?p.img:null;const f=$('form');f.hidden=false;f.textContent='';
+  f.append(mk('b','',p?'تعديل منتج':'منتج جديد'),field('الاسم','f_name','text',p?.name),field('الكود','f_code','text',p?.code),
+    field('الصنف','f_cat','text',p?p.cat:'أدوات منزلية'),field('عدد القطع في الكرتونة','f_pack','number',p?.pack),
+    field('السعر قبل الخصم','f_before','number',p?.before),field('السعر بعد الخصم','f_after','number',p?.after),
+    field('المتاح (كراتين)','f_stock','number',p?.stock));
+  const dv=mk('div','m');f.append(dv);
+  const upd=()=>{const d=disc({before:+$('f_before').value,after:+$('f_after').value});dv.textContent=d?'نسبة الخصم: '+d+'%':''};
+  ['f_before','f_after'].forEach(i=>$(i).oninput=upd);upd();
+  const fl=mk('input');fl.type='file';fl.accept='image/*';
+  const pi=mk('img','pv');if(img)pi.src=img;else pi.hidden=true;f.append(mk('label','','صورة المنتج'),fl,pi);
+  fl.onchange=async()=>{const file=fl.files[0];if(!file)return;
+    try{const bm=await createImageBitmap(file),s=Math.min(1,600/Math.max(bm.width,bm.height)),c=document.createElement('canvas');
+      c.width=bm.width*s;c.height=bm.height*s;c.getContext('2d').drawImage(bm,0,0,c.width,c.height);
+      img=c.toDataURL('image/jpeg',.7);pi.src=img;pi.hidden=false}catch(e){msg(f,'تعذر قراءة الصورة')}};
+  const row=mk('div','row');row.style.marginTop='12px';
+  const s=mk('button','','حفظ'),c=mk('button','g','إلغاء');c.onclick=()=>f.hidden=true;
+  s.onclick=async()=>{
+    const o={name:$('f_name').value.trim(),code:$('f_code').value.trim(),cat:$('f_cat').value.trim(),pack:+$('f_pack').value||0,before:+$('f_before').value||0,after:+$('f_after').value||0,stock:+$('f_stock').value||0,img:img||''};
+    if(!o.name||!o.after){msg(f,'الاسم والسعر بعد الخصم مطلوبين');return}
+    msg(f,'جاري الحفظ…');
+    try{if(editing)await updateDoc(doc(db,'products',editing.id),o);
+      else{o.at=Date.now();await setDoc(doc(db,'products','p'+o.at),o)}f.hidden=true}
+    catch(e){msg(f,'تعذر الحفظ: '+(e.code||e.message))}};
+  row.append(s,c);f.append(row);f.scrollIntoView({behavior:'smooth'});
+}
+
+$('q').oninput=render;$('cat').onchange=render;
+onAuthStateChanged(auth,u=>{
+  if(!u){showGate();return}
+  isAdmin=!u.isAnonymous;start();
+});
+</script>
+</body>
+</html>
